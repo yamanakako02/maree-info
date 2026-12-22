@@ -1,9 +1,10 @@
-name: Calcul quotidien des courants
+name: Calcul des courants et de la meteo
 
 on:
   schedule:
-    - cron: "40 5 * * *"   # chaque jour vers 5h40 UTC (6h40 ou 7h40 en France)
-  workflow_dispatch:        # lancement a la main depuis l'onglet Actions
+    - cron: "40 5 * * *"                        # chaque jour vers 5h40 UTC : courants Ifremer + meteo
+    - cron: "20 1,4,7,10,13,16,19,22 * * *"     # toutes les 3 h : meteo seulement (les courants publies sont repris tels quels)
+  workflow_dispatch:                            # lancement a la main depuis l'onglet Actions : tout recalculer
 
 permissions:
   contents: read
@@ -13,6 +14,9 @@ permissions:
 concurrency:
   group: pages
   cancel-in-progress: false
+
+env:
+  SITE_ACTUEL: https://yamanakako02.github.io/maree-info
 
 jobs:
   calcul:
@@ -29,17 +33,45 @@ jobs:
           python-version: "3.12"
           cache: pip
 
+      # Passage "meteo seulement" : on reprend les fichiers de courants deja publies.
+      # Si cela echoue (premier passage, site indisponible), on recalcule les courants.
+      - name: Reprendre les courants deja publies
+        id: reprise
+        if: github.event_name == 'schedule' && github.event.schedule != '40 5 * * *'
+        continue-on-error: true
+        run: |
+          for f in courants_prevision.bin.gz courants_prevision.json marees.json; do
+            curl -fsSL --retry 3 -o "$f" "$SITE_ACTUEL/$f"
+          done
+          test -s courants_prevision.bin.gz
+
       - name: Installer les bibliotheques
+        if: github.event_name != 'schedule' || github.event.schedule == '40 5 * * *' || steps.reprise.outcome == 'failure'
         run: pip install -r requirements.txt
 
       - name: Extraire les courants depuis Ifremer
+        if: github.event_name != 'schedule' || github.event.schedule == '40 5 * * *' || steps.reprise.outcome == 'failure'
         run: python extraire_courants_ifremer.py
+
+      # La derniere meteo publiee sert de secours si Open-Meteo ne repond pas.
+      - name: Garder la meteo precedente
+        run: curl -fsSL --retry 2 -o meteo_precedent.json "$SITE_ACTUEL/meteo.json" || true
+
+      - name: Meteo (Open-Meteo)
+        continue-on-error: true
+        run: python meteo_vent.py
 
       - name: Preparer le site
         run: |
           mkdir site
           cp courants_prevision.bin.gz courants_prevision.json marees.json site/
-          echo "Courants Ifremer / PREVIMER - voir le depot" > site/index.html
+          if [ -f meteo.json ]; then
+            cp meteo.json site/
+          elif [ -s meteo_precedent.json ]; then
+            echo "Meteo du jour indisponible : on garde la precedente."
+            cp meteo_precedent.json site/meteo.json
+          fi
+          echo "Courants Ifremer / PREVIMER et vent Open-Meteo - voir le depot" > site/index.html
 
       - uses: actions/configure-pages@v5
 
@@ -50,3 +82,4 @@ jobs:
       - name: Publier
         id: deploiement
         uses: actions/deploy-pages@v4
+
