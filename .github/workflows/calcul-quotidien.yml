@@ -1,3 +1,4 @@
+
 name: Calcul des courants et de la meteo
 
 on:
@@ -21,7 +22,7 @@ env:
 jobs:
   calcul:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     environment:
       name: github-pages
       url: ${{ steps.deploiement.outputs.page_url }}
@@ -49,9 +50,19 @@ jobs:
         if: github.event_name != 'schedule' || github.event.schedule == '40 5 * * *' || steps.reprise.outcome == 'failure'
         run: pip install -r requirements.txt
 
+      # Le serveur Ifremer est parfois lent ou coupe : jusqu'a 3 tentatives, 10 min d'attente entre deux.
       - name: Extraire les courants depuis Ifremer
         if: github.event_name != 'schedule' || github.event.schedule == '40 5 * * *' || steps.reprise.outcome == 'failure'
-        run: python extraire_courants_ifremer.py
+        run: |
+          for essai in 1 2 3; do
+            echo "Tentative $essai/3"
+            if python extraire_courants_ifremer.py; then exit 0; fi
+            if [ "$essai" -lt 3 ]; then
+              echo "Echec : nouvelle tentative dans 10 min"
+              sleep 600
+            fi
+          done
+          exit 1
 
       # La derniere meteo publiee sert de secours si Open-Meteo ne repond pas.
       - name: Garder la meteo precedente
@@ -82,4 +93,3 @@ jobs:
       - name: Publier
         id: deploiement
         uses: actions/deploy-pages@v4
-
